@@ -23,9 +23,7 @@ export function MyTicketsPage() {
       .catch((e) => setError(e.message));
   }, [isLoggedIn]);
 
-  const active = orders?.filter((o) => o.status === 'paid') || [];
-  const waiting = orders?.filter((o) => o.status === 'pending') || [];
-  const past = orders?.filter((o) => o.status === 'rejected' || o.status === 'cancelled') || [];
+  const by = (...st: Order['status'][]) => orders?.filter((o) => st.includes(o.status)) || [];
 
   return (
     <div className="mx-auto max-w-page px-4 pt-6 sm:px-6">
@@ -51,9 +49,11 @@ export function MyTicketsPage() {
 
       {orders && orders.length > 0 && (
         <div className="mt-8 space-y-10">
-          <Group title="Menunggu pembayaran diverifikasi" orders={waiting} note="Selesaikan pembayaran, lalu tunggu panitia memeriksa." />
-          <Group title="Tiket aktif" orders={active} note="Buka pesanan untuk menampilkan kode QR di gerbang." />
-          <Group title="Ditolak" orders={past} note="Kuota tiket dari pesanan ini sudah dikembalikan." />
+          <Group title="Perlu dibayar" orders={by('pending')} note="Bayar lalu konfirmasi sebelum batas 24 jam, atau batalkan bila tidak jadi." />
+          <Group title="Menunggu verifikasi" orders={by('waiting_verification')} note="Panitia sedang mencocokkan pembayaranmu." />
+          <Group title="Tiket aktif" orders={by('paid')} note="Buka pesanan untuk menampilkan kode QR di gerbang." />
+          <Group title="Selesai" orders={by('completed')} note="Sudah check-in di gerbang." />
+          <Group title="Batal, ditolak, kedaluwarsa" orders={by('cancelled', 'rejected', 'expired')} note="Kuota tiket dari pesanan ini sudah dikembalikan." />
         </div>
       )}
     </div>

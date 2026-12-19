@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { MagnifyingGlass, Trash } from '@phosphor-icons/react';
-import { api, Artist, DashboardMetrics, Event, Order, TicketTier } from '../api/client';
+import { api, Artist, DashboardMetrics, Event, Order, Role, TicketTier, User } from '../api/client';
+import { StatusHistory } from '../components/booking';
 import { useAuth } from '../context/AuthContext';
-import { go, href } from '../lib/router';
+import { go, href, useRoute } from '../lib/router';
 import { cityOf, dateRange, dateTime, paymentLabel, rupiah } from '../lib/format';
 import { BoardText, ErrorNote, Field, Loading, Paper, QuotaMeter, StatusStamp, cx } from '../components/ui';
 
@@ -12,6 +13,7 @@ const TABS = [
   { key: 'tiket', label: 'Kategori tiket' },
   { key: 'acara', label: 'Acara' },
   { key: 'artis', label: 'Band' },
+  { key: 'pengguna', label: 'Pengguna & peran' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 
@@ -27,7 +29,7 @@ export function AdminPage({ tab }: { tab?: string }) {
   const refreshPending = useCallback(() => {
     api.admin
       .getDashboard()
-      .then((r) => setPending(r.data.pendingOrdersCount))
+      .then((r) => setPending(r.data.waitingVerificationCount))
       .catch(() => {});
   }, []);
   useEffect(() => {
@@ -74,17 +76,27 @@ export function AdminPage({ tab }: { tab?: string }) {
         {current === 'tiket' && <Tiers />}
         {current === 'acara' && <Events />}
         {current === 'artis' && <Artists />}
+        {current === 'pengguna' && <Users />}
       </div>
     </div>
   );
 }
 
 /* ---------------- Ringkasan ---------------- */
+/** Urutan alur booking untuk papan ringkasan; tiap kotak membuka daftar pesanan dengan saringan itu. */
+const PIPELINE: { key: string; label: string; status: Order['status'][]; note: string }[] = [
+  { key: 'unpaid', label: 'Belum bayar', status: ['pending'], note: 'kedaluwarsa otomatis 24 jam' },
+  { key: 'verify', label: 'Perlu verifikasi', status: ['waiting_verification'], note: 'tugasmu: setujui / tolak' },
+  { key: 'paid', label: 'Lunas', status: ['paid'], note: 'menunggu check-in' },
+  { key: 'done', label: 'Selesai', status: ['completed'], note: 'sudah masuk venue' },
+  { key: 'closed', label: 'Batal / ditolak', status: ['cancelled', 'rejected', 'expired'], note: 'kuota dikembalikan' },
+];
+
 function Summary() {
   const [m, setM] = useState<DashboardMetrics | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
   const [error, setError] = useState('');
-  useEffect(() => {
+  const load = useCallback(() => {
     Promise.all([api.admin.getDashboard(), api.events.getAll()])
       .then(([d, e]) => {
         setM(d.data);
@@ -92,76 +104,154 @@ function Summary() {
       })
       .catch((e) => setError(e.message));
   }, []);
+  useEffect(() => {
+    load();
+    // Pesanan baru dari web/mobile muncul sendiri tanpa memuat ulang halaman.
+    const t = setInterval(load, 15000);
+    return () => clearInterval(t);
+  }, [load]);
   if (error) return <ErrorBox msg={error} />;
   if (!m) return <Loading onFelt />;
 
-  const ledger: [string, React.ReactNode, string?][] = [
-    ['Pendapatan terverifikasi', rupiah(m.totalRevenue), 'Dari pesanan berstatus lunas.'],
-    ['Menunggu verifikasi', <a href={href('/admin/pesanan')} className="link">{m.pendingOrdersCount} pesanan</a>, 'Periksa pembayaran lalu setujui atau tolak.'],
-    ['Pesanan lunas', `${m.paidOrdersCount} pesanan`],
-    ['Pesanan ditolak', `${m.rejectedOrdersCount} pesanan`, 'Kuotanya sudah dikembalikan.'],
-    ['Tiket terjual dan dipesan', `${m.totalTicketsSold.toLocaleString('id-ID')} dari ${m.totalQuota.toLocaleString('id-ID')}`, 'Semua acara, termasuk penjualan sebelum web dibuka.'],
-  ];
   const maxQuota = Math.max(1, ...events.map((e) => (e.ticket_tiers || []).reduce((s, t) => s + t.total_quota, 0)));
+  const tiles: [string, React.ReactNode, string][] = [
+    ['Pendapatan terverifikasi', rupiah(m.totalRevenue), `dari ${m.paidOrdersCount} pesanan lunas & selesai`],
+    ['Pesanan hari ini', m.todayOrdersCount, `total ${m.totalOrders} pesanan`],
+    ['Asal pesanan', `${m.channelCounts.web} web · ${m.channelCounts.mobile} mobile`, 'semua masuk ke panel ini'],
+    ['Tiket terjual', m.totalTicketsSold.toLocaleString('id-ID'), `dari kuota ${m.totalQuota.toLocaleString('id-ID')}`],
+  ];
 
   return (
-    <div className="grid items-start gap-8 lg:grid-cols-12">
-      <Paper pin pinAt="15%" className="px-6 pb-3 pt-7 lg:col-span-5">
-        <h2 className="font-board text-[1.25rem] font-medium">Buku kas</h2>
-        <dl className="mt-3">
-          {ledger.map(([k, v, note]) => (
-            <div key={k} className="border-b rule py-3 last:border-b-0">
-              <div className="flex items-baseline justify-between gap-4">
-                <dt className="text-ink-soft">{k}</dt>
-                <dd className="text-right font-board text-[1.125rem] tnum">{v}</dd>
-              </div>
-              {note && <p className="text-[0.8125rem] text-ink-faint">{note}</p>}
-            </div>
-          ))}
-        </dl>
-      </Paper>
+    <div className="space-y-8">
+      {/* Angka utama */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {tiles.map(([k, v, note]) => (
+          <Paper key={k} className="px-5 py-4">
+            <p className="text-[0.875rem] text-ink-soft">{k}</p>
+            <p className="mt-1 font-board text-[1.5rem] font-medium leading-tight tnum">{v}</p>
+            <p className="text-[0.8125rem] text-ink-faint">{note}</p>
+          </Paper>
+        ))}
+      </div>
 
-      <div className="lg:col-span-7">
-        <Paper pin pinAt="85%" className="px-6 pb-3 pt-7">
-          <h2 className="font-board text-[1.25rem] font-medium">Kuota per acara</h2>
-          <ul className="mt-3">
-            {events.map((e) => {
-              const tiers = e.ticket_tiers || [];
-              const q = tiers.reduce((s, t) => s + t.total_quota, 0);
-              const s = tiers.reduce((x, t) => x + t.sold_count, 0);
-              return (
-                <li key={e.id} className="grid gap-x-6 gap-y-2 border-b rule py-4 last:border-b-0 sm:grid-cols-[9rem_1fr]">
-                  <div>
-                    <p className="font-medium">{cityOf(e.title)}</p>
-                    <p className="text-[0.8125rem] text-ink-soft">{e.status === 'open' ? 'Penjualan dibuka' : 'Penjualan ditutup'}</p>
-                  </div>
-                  <QuotaMeter sold={s} quota={q} maxQuota={maxQuota} />
-                </li>
-              );
-            })}
+      {/* Alur booking */}
+      <section>
+        <h2 className="on-felt text-chalk">
+          <span className="board b-sm">Alur booking</span>
+        </h2>
+        <ol className="mt-3 grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {PIPELINE.map((p, i) => {
+            const n = p.status.reduce((s, st) => s + (m.statusCounts[st] || 0), 0);
+            const urgent = p.key === 'verify' && n > 0;
+            return (
+              <li key={p.key}>
+                <a
+                  href={href(`/admin/pesanan?saring=${p.key}`)}
+                  className={cx('paper block h-full px-4 py-3 text-ink no-underline transition-transform hover:-translate-y-0.5', urgent && 'outline outline-2 outline-stamp')}
+                >
+                  <span className="text-[0.8125rem] text-ink-soft">
+                    {i + 1}. {p.label}
+                  </span>
+                  <span className={cx('mt-0.5 block font-board text-[1.75rem] font-medium tnum', urgent && 'text-stamp')}>{n}</span>
+                  <span className="block text-[0.8125rem] text-ink-faint">{p.note}</span>
+                </a>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+
+      <div className="grid items-start gap-8 lg:grid-cols-12">
+        {/* Pesanan masuk terbaru */}
+        <Paper pin pinAt="15%" className="px-6 pb-3 pt-7 lg:col-span-7">
+          <div className="flex items-baseline justify-between gap-4">
+            <h2 className="font-board text-[1.25rem] font-medium">Pesanan masuk terbaru</h2>
+            <a href={href('/admin/pesanan?saring=all')} className="link text-[0.875rem]">
+              Semua pesanan
+            </a>
+          </div>
+          <ul className="mt-2">
+            {m.recentOrders.slice(0, 8).map((o) => (
+              <li key={o.id} className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-b rule py-3 last:border-b-0">
+                <div className="min-w-0">
+                  <p className="truncate">
+                    <span className="font-medium">{o.customer_name}</span> <ChannelChip channel={o.channel} />
+                  </p>
+                  <p className="text-[0.8125rem] text-ink-soft">
+                    <span className="font-board tracking-[0.04em]">{o.order_code}</span> · {cityOf(o.event_title || '')} · {o.items?.[0]?.tier_name} ×{' '}
+                    {o.items?.reduce((s, i) => s + i.quantity, 0)} · {dateTime(o.created_at)}
+                  </p>
+                </div>
+                <StatusStamp status={o.status} />
+              </li>
+            ))}
           </ul>
         </Paper>
-        <p className="on-felt mt-4 text-[0.875rem] text-chalk-dim">
-          {m.storage === 'mysql'
-            ? 'Data tersimpan di database MySQL.'
-            : 'MySQL tidak tersambung, jadi server memakai data contoh di memori. Perubahan akan kembali ke awal saat server dimatikan.'}
-        </p>
+
+        {/* Kuota */}
+        <div className="lg:col-span-5">
+          <Paper pin pinAt="85%" className="px-6 pb-3 pt-7">
+            <h2 className="font-board text-[1.25rem] font-medium">Kuota per acara</h2>
+            <ul className="mt-3">
+              {events.map((e) => {
+                const tiers = e.ticket_tiers || [];
+                const q = tiers.reduce((s, t) => s + t.total_quota, 0);
+                const s = tiers.reduce((x, t) => x + t.sold_count, 0);
+                return (
+                  <li key={e.id} className="grid gap-x-6 gap-y-2 border-b rule py-4 last:border-b-0 sm:grid-cols-[7rem_1fr]">
+                    <div>
+                      <p className="font-medium">{cityOf(e.title)}</p>
+                      <p className="text-[0.8125rem] text-ink-soft">{e.status === 'open' ? 'Penjualan dibuka' : 'Penjualan ditutup'}</p>
+                    </div>
+                    <QuotaMeter sold={s} quota={q} maxQuota={maxQuota} />
+                  </li>
+                );
+              })}
+            </ul>
+          </Paper>
+          <p className="on-felt mt-4 text-[0.875rem] text-chalk-dim">
+            {m.storage === 'mysql'
+              ? 'Data tersimpan di database MySQL.'
+              : 'MySQL tidak tersambung, jadi server memakai data contoh di memori. Perubahan akan kembali ke awal saat server dimatikan.'}
+          </p>
+        </div>
       </div>
     </div>
   );
 }
 
+/** Penanda asal pesanan (web / aplikasi mobile). */
+function ChannelChip({ channel }: { channel?: Order['channel'] }) {
+  const mobile = channel === 'mobile';
+  return (
+    <span
+      className={cx('ml-1 inline-block border px-1.5 align-middle text-[0.6875rem] uppercase tracking-[0.06em]', mobile ? 'border-ink bg-ink text-paper' : 'border-[#c9c1ab] text-ink-soft')}
+      title={mobile ? 'Dipesan lewat aplikasi mobile' : 'Dipesan lewat web'}
+    >
+      {mobile ? 'Mobile' : 'Web'}
+    </span>
+  );
+}
+
 /* ---------------- Pesanan ---------------- */
-const FILTERS: { key: Order['status'] | 'all'; label: string }[] = [
-  { key: 'pending', label: 'Menunggu' },
-  { key: 'paid', label: 'Lunas' },
-  { key: 'rejected', label: 'Ditolak' },
-  { key: 'all', label: 'Semua' },
+const FILTERS: { key: string; label: string; match: Order['status'][] }[] = [
+  { key: 'verify', label: 'Perlu verifikasi', match: ['waiting_verification'] },
+  { key: 'unpaid', label: 'Belum bayar', match: ['pending'] },
+  { key: 'paid', label: 'Lunas', match: ['paid'] },
+  { key: 'done', label: 'Selesai', match: ['completed'] },
+  { key: 'closed', label: 'Batal/ditolak', match: ['cancelled', 'rejected', 'expired'] },
+  { key: 'all', label: 'Semua', match: [] },
 ];
+const inFilter = (key: string, o: Order) => {
+  const f = FILTERS.find((x) => x.key === key)!;
+  return !f.match.length || f.match.includes(o.status);
+};
 
 function Orders({ onChange }: { onChange: () => void }) {
   const [orders, setOrders] = useState<Order[] | null>(null);
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('pending');
+  const { query } = useRoute();
+  const [filter, setFilter] = useState(query.get('saring') || 'verify');
+  const [channel, setChannel] = useState<'all' | 'web' | 'mobile'>('all');
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
@@ -172,19 +262,24 @@ function Orders({ onChange }: { onChange: () => void }) {
       .then((r) => setOrders(r.data))
       .catch((e) => setError(e.message));
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 15000);
+    return () => clearInterval(t);
+  }, [load]);
 
   const list = useMemo(() => {
     const term = q.trim().toLowerCase();
     return (orders || [])
-      .filter((o) => filter === 'all' || o.status === filter)
+      .filter((o) => inFilter(filter, o))
+      .filter((o) => channel === 'all' || (o.channel || 'web') === channel)
       .filter((o) => !term || [o.order_code, o.customer_name, o.customer_email].some((x) => x?.toLowerCase().includes(term)));
-  }, [orders, filter, q]);
+  }, [orders, filter, q, channel]);
 
-  const decide = async (o: Order, status: 'verified' | 'rejected') => {
+  const decide = async (o: Order, status: 'verified' | 'rejected', note?: string) => {
     setError('');
     try {
-      const r = await api.admin.verifyOrder(o.id, status);
+      const r = await api.admin.verifyOrder(o.id, status, note);
       setMsg(`${o.order_code}: ${r.message}`);
       load();
       onChange();
@@ -193,7 +288,7 @@ function Orders({ onChange }: { onChange: () => void }) {
     }
   };
 
-  const count = (k: string) => (orders || []).filter((o) => k === 'all' || o.status === k).length;
+  const count = (k: string) => (orders || []).filter((o) => inFilter(k, o)).length;
 
   return (
     <div>
@@ -211,11 +306,21 @@ function Orders({ onChange }: { onChange: () => void }) {
             </button>
           ))}
         </div>
+        <div className="flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-[0.875rem] text-chalk-dim">
+          Asal
+          <select className="field h-10 w-28 py-1 text-ink" value={channel} onChange={(e) => setChannel(e.target.value as any)}>
+            <option value="all">Semua</option>
+            <option value="web">Web</option>
+            <option value="mobile">Mobile</option>
+          </select>
+        </label>
         <label className="relative block sm:w-72">
           <span className="sr-only">Cari pesanan</span>
           <MagnifyingGlass size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-soft" />
           <input className="field pl-9" placeholder="Kode, nama, atau email" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
+        </div>
       </div>
 
       {msg && (
@@ -229,7 +334,7 @@ function Orders({ onChange }: { onChange: () => void }) {
       {orders && (
         <Paper className="mt-5 px-5 sm:px-6">
           {list.length === 0 ? (
-            <p className="py-8 text-ink-soft">{filter === 'pending' ? 'Tidak ada pembayaran yang menunggu. Semua sudah diperiksa.' : 'Tidak ada pesanan untuk saringan ini.'}</p>
+            <p className="py-8 text-ink-soft">{filter === 'verify' ? 'Tidak ada pembayaran yang menunggu. Semua sudah diperiksa.' : 'Tidak ada pesanan untuk saringan ini.'}</p>
           ) : (
             <ul>
               {list.map((o) => (
@@ -243,66 +348,94 @@ function Orders({ onChange }: { onChange: () => void }) {
   );
 }
 
-function OrderRow({ order: o, onDecide }: { order: Order; onDecide: (o: Order, s: 'verified' | 'rejected') => Promise<void> }) {
+function OrderRow({ order: o, onDecide }: { order: Order; onDecide: (o: Order, s: 'verified' | 'rejected', note?: string) => Promise<void> }) {
   const [confirm, setConfirm] = useState<null | 'verified' | 'rejected'>(null);
+  const [note, setNote] = useState('');
+  const [noteErr, setNoteErr] = useState('');
   const [busy, setBusy] = useState(false);
   const item = o.items?.[0];
   const qty = o.items?.reduce((s, i) => s + i.quantity, 0) || 0;
+  const p = o.payment;
 
   const run = async (s: 'verified' | 'rejected') => {
+    if (s === 'rejected' && note.trim().length < 5) return setNoteErr('Tulis alasan penolakan (minimal 5 karakter).');
     setBusy(true);
-    await onDecide(o, s);
+    await onDecide(o, s, note.trim() || undefined);
     setBusy(false);
     setConfirm(null);
   };
 
   return (
-    <li className="grid gap-x-6 gap-y-3 border-b rule py-5 last:border-b-0 lg:grid-cols-[8rem_1.2fr_1.3fr_1fr_auto] lg:items-start">
-      <div>
-        <p className="font-board tracking-[0.04em]">{o.order_code}</p>
-        <p className="text-[0.8125rem] text-ink-soft">{dateTime(o.created_at)}</p>
+    <li className="border-b rule py-5 last:border-b-0">
+      <div className="grid gap-x-6 gap-y-3 lg:grid-cols-[8rem_1.2fr_1.3fr_1fr_auto] lg:items-start">
+        <div>
+          <p className="font-board tracking-[0.04em]">{o.order_code}</p>
+          <p className="text-[0.8125rem] text-ink-soft">{dateTime(o.created_at)}</p>
+        </div>
+        <div>
+          <p className="font-medium">
+            {o.customer_name} <ChannelChip channel={o.channel} />
+          </p>
+          <p className="break-all text-[0.875rem] text-ink-soft">{o.customer_email}</p>
+          <p className="text-[0.875rem] text-ink-soft tnum">{o.customer_phone}</p>
+        </div>
+        <div>
+          <p>{cityOf(o.event_title || '')}</p>
+          <p className="text-[0.875rem] text-ink-soft">
+            {item?.tier_name} × {qty}
+          </p>
+        </div>
+        <div>
+          <p className="font-board text-[1.125rem] tnum">{rupiah(o.total_amount)}</p>
+          <p className="text-[0.8125rem] text-ink-soft">
+            {paymentLabel(p?.payment_method)} · <span className="tnum">{p?.payment_reference?.length === 36 ? 'Midtrans' : p?.payment_reference}</span>
+          </p>
+          {p?.sender_name && (
+            <p className="text-[0.8125rem]">
+              Dari {p.sender_bank} a.n. {p.sender_name}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+          {o.status !== 'waiting_verification' ? (
+            <StatusStamp status={o.status} />
+          ) : confirm ? null : (
+            <>
+              <button className="btn btn-ink btn-sm" onClick={() => setConfirm('verified')}>
+                Setujui
+              </button>
+              <button className="btn btn-line btn-sm" onClick={() => setConfirm('rejected')}>
+                Tolak
+              </button>
+            </>
+          )}
+        </div>
       </div>
-      <div>
-        <p className="font-medium">{o.customer_name}</p>
-        <p className="break-all text-[0.875rem] text-ink-soft">{o.customer_email}</p>
-        <p className="text-[0.875rem] text-ink-soft tnum">{o.customer_phone}</p>
-      </div>
-      <div>
-        <p>{cityOf(o.event_title || '')}</p>
-        <p className="text-[0.875rem] text-ink-soft">
-          {item?.tier_name} × {qty}
-        </p>
-      </div>
-      <div>
-        <p className="font-board text-[1.125rem] tnum">{rupiah(o.total_amount)}</p>
-        <p className="text-[0.8125rem] text-ink-soft">
-          {paymentLabel(o.payment?.payment_method)} · <span className="tnum">{o.payment?.payment_reference}</span>
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-        {o.status !== 'pending' ? (
-          <StatusStamp status={o.status} />
-        ) : confirm ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[0.875rem]">{confirm === 'verified' ? 'Pembayaran sudah masuk?' : 'Tolak? Kuota dikembalikan.'}</span>
-            <button className={cx('btn btn-sm', confirm === 'verified' ? 'btn-ink' : 'btn-stamp')} disabled={busy} onClick={() => run(confirm)}>
-              {busy ? '…' : 'Ya'}
-            </button>
-            <button className="btn btn-line btn-sm" disabled={busy} onClick={() => setConfirm(null)}>
-              Batal
-            </button>
-          </div>
-        ) : (
-          <>
-            <button className="btn btn-ink btn-sm" onClick={() => setConfirm('verified')}>
-              Setujui
-            </button>
-            <button className="btn btn-line btn-sm" onClick={() => setConfirm('rejected')}>
-              Tolak
-            </button>
-          </>
-        )}
-      </div>
+
+      {confirm && (
+        <div className="mt-4 flex flex-wrap items-end gap-3 bg-paper-warm p-4">
+          {confirm === 'verified' ? (
+            <p className="text-[0.9375rem]">
+              Sudah cek mutasi: {rupiah(o.total_amount)} masuk dari {p?.sender_bank} a.n. {p?.sender_name}? E-tiket akan aktif.
+            </p>
+          ) : (
+            <Field label="Alasan penolakan (dilihat pembeli)" id={`alasan-${o.id}`} error={noteErr} className="min-w-[18rem] flex-1">
+              <input id={`alasan-${o.id}`} className="field" value={note} maxLength={200} onChange={(e) => { setNote(e.target.value); setNoteErr(''); }} placeholder="Mis. nominal transfer tidak cocok" />
+            </Field>
+          )}
+          <button className={cx('btn btn-sm', confirm === 'verified' ? 'btn-ink' : 'btn-stamp')} disabled={busy} onClick={() => run(confirm)}>
+            {busy ? '…' : confirm === 'verified' ? 'Ya, setujui' : 'Tolak pesanan'}
+          </button>
+          <button className="btn btn-line btn-sm" disabled={busy} onClick={() => setConfirm(null)}>
+            Batal
+          </button>
+        </div>
+      )}
+
+      <details className="mt-3 text-[0.875rem]">
+        <summary className="cursor-pointer text-ink-soft">Riwayat status ({o.history?.length || 0})</summary>
+        <StatusHistory history={o.history} />
+      </details>
     </li>
   );
 }
@@ -699,6 +832,91 @@ function Artists() {
           </button>
         </form>
       </Paper>
+    </div>
+  );
+}
+
+/* ---------------- Pengguna & peran ---------------- */
+const ROLE_INFO: Record<Role, { label: string; desc: string }> = {
+  customer: { label: 'Pembeli', desc: 'Memesan tiket, membayar, membatalkan pesanan, melihat e-tiket.' },
+  staff: { label: 'Petugas gerbang', desc: 'Memeriksa dan check-in tiket di gerbang (halaman Gerbang).' },
+  admin: { label: 'Panitia (admin)', desc: 'Verifikasi pembayaran, kelola acara, tiket, band, dan peran pengguna.' },
+};
+
+function Users() {
+  const { user: me } = useAuth();
+  const [users, setUsers] = useState<User[] | null>(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const load = useCallback(() => {
+    api.admin
+      .getUsers()
+      .then((r) => setUsers(r.data))
+      .catch((e) => setError(e.message));
+  }, []);
+  useEffect(load, [load]);
+
+  const change = async (u: User, role: Role) => {
+    setError('');
+    setMsg('');
+    try {
+      const r = await api.admin.setRole(u.id, role);
+      setMsg(r.message);
+      load();
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  return (
+    <div className="grid items-start gap-8 lg:grid-cols-12">
+      <Paper pin pinAt="15%" warm className="px-6 pb-5 pt-7 lg:col-span-4">
+        <h2 className="font-board text-[1.25rem] font-medium">Tiga peran</h2>
+        <dl className="mt-3 space-y-3 text-[0.9375rem]">
+          {(Object.keys(ROLE_INFO) as Role[]).map((r) => (
+            <div key={r}>
+              <dt className="font-medium">{ROLE_INFO[r].label}</dt>
+              <dd className="text-ink-soft">{ROLE_INFO[r].desc}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-4 text-[0.8125rem] text-ink-faint">Pendaftaran umum selalu menjadi pembeli. Peran berubah langsung tanpa perlu masuk ulang.</p>
+      </Paper>
+      <div className="lg:col-span-8">
+        {msg && (
+          <p className="on-felt mb-4 text-chalk" role="status">
+            {msg}
+          </p>
+        )}
+        {error && <ErrorBox msg={error} />}
+        {!users && !error && <Loading onFelt />}
+        {users && (
+          <Paper className="px-5 sm:px-6">
+            <ul>
+              {users.map((u) => (
+                <li key={u.id} className="grid gap-x-6 gap-y-2 border-b rule py-4 last:border-b-0 sm:grid-cols-[1fr_12rem] sm:items-center">
+                  <div>
+                    <p className="font-medium">
+                      {u.name} {u.id === me?.id && <span className="text-[0.8125rem] text-ink-soft">(kamu)</span>}
+                    </p>
+                    <p className="break-all text-[0.875rem] text-ink-soft">{u.email}</p>
+                  </div>
+                  <label>
+                    <span className="sr-only">Peran {u.name}</span>
+                    <select className="field" value={u.role} disabled={u.id === me?.id} onChange={(e) => change(u, e.target.value as Role)}>
+                      {(Object.keys(ROLE_INFO) as Role[]).map((r) => (
+                        <option key={r} value={r}>
+                          {ROLE_INFO[r].label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          </Paper>
+        )}
+      </div>
     </div>
   );
 }

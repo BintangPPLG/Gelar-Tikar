@@ -9,14 +9,14 @@ SET NAMES utf8mb4;
 CREATE DATABASE IF NOT EXISTS concert_tickets_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE concert_tickets_db;
 
--- 1. Table: Users (Admin and Customer Accounts)
+-- 1. Table: Users (peran: admin = panitia, staff = petugas gerbang, customer = pembeli)
 CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(150) NOT NULL,
     email VARCHAR(150) NOT NULL UNIQUE,
     password VARCHAR(255) NOT NULL,
     phone VARCHAR(30) NULL,
-    role ENUM('admin', 'customer') NOT NULL DEFAULT 'customer',
+    role ENUM('admin', 'staff', 'customer') NOT NULL DEFAULT 'customer',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_user_role (role)
@@ -96,7 +96,13 @@ CREATE TABLE IF NOT EXISTS orders (
     customer_email VARCHAR(150) NOT NULL,
     customer_phone VARCHAR(30) NOT NULL,
     customer_id_card VARCHAR(50) NULL,
-    status ENUM('pending', 'paid', 'rejected', 'cancelled') NOT NULL DEFAULT 'pending',
+    -- Alur status booking: pending -> waiting_verification -> paid -> completed
+    -- Cabang batal (kuota dikembalikan): cancelled, rejected, expired
+    status ENUM('pending', 'waiting_verification', 'paid', 'completed', 'cancelled', 'rejected', 'expired') NOT NULL DEFAULT 'pending',
+    channel ENUM('web', 'mobile') NOT NULL DEFAULT 'web', -- asal pesanan
+    expires_at DATETIME NULL,          -- batas bayar (24 jam sejak dibuat)
+    checked_in_at DATETIME NULL,       -- waktu check-in di gerbang
+    checked_in_by INT NULL,            -- petugas yang melakukan check-in
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
@@ -127,6 +133,9 @@ CREATE TABLE IF NOT EXISTS payments (
     payment_reference VARCHAR(100) NULL,
     amount DECIMAL(12, 2) NOT NULL,
     proof_image_url VARCHAR(255) NULL,
+    sender_name VARCHAR(150) NULL,     -- konfirmasi transfer dari pembeli
+    sender_bank VARCHAR(50) NULL,
+    confirmed_at TIMESTAMP NULL,
     status ENUM('pending', 'verified', 'rejected') NOT NULL DEFAULT 'pending',
     payment_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     verified_at TIMESTAMP NULL,
@@ -136,16 +145,33 @@ CREATE TABLE IF NOT EXISTS payments (
     INDEX idx_payment_status (status)
 ) ENGINE=InnoDB;
 
+-- 9. Table: Order_Status_Logs (riwayat perubahan status booking)
+CREATE TABLE IF NOT EXISTS order_status_logs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_id INT NOT NULL,
+    from_status VARCHAR(30) NULL,
+    to_status VARCHAR(30) NOT NULL,
+    actor_id INT NULL,                 -- siapa yang mengubah (NULL = sistem)
+    actor_role VARCHAR(20) NULL,       -- customer / staff / admin / system
+    note VARCHAR(255) NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+    FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE SET NULL,
+    INDEX idx_log_order (order_id)
+) ENGINE=InnoDB;
+
 -- ====================================================================
 -- DATA AWAL (fiktif, untuk demo)
 -- Admin  : admin@gelartikar.id / Admin12345!
--- Pembeli: customer@gmail.com  / User12345!
+-- Pembeli: raditya@example.com / User12345!
+-- Petugas: petugas@gelartikar.id / Petugas12345!
 -- ====================================================================
 
 -- 1. Users
 INSERT IGNORE INTO users (id, name, email, password, phone, role) VALUES
 (1, 'Panitia Gelar Tikar', 'admin@gelartikar.id', '$2b$10$opw14/uPxi4drknJZ/9NmeGRU.KcPRMOEq9YoGNy.168LR4Q0Bjjm', '081122334455', 'admin'),
-(2, 'Raditya Pratama', 'raditya@example.com', '$2b$10$zCSKQO/LQsKfYI0IflKooeS85yZKOhYI7S8UKn7wy2wePe/C9hRx2', '081234567890', 'customer');
+(2, 'Raditya Pratama', 'raditya@example.com', '$2b$10$zCSKQO/LQsKfYI0IflKooeS85yZKOhYI7S8UKn7wy2wePe/C9hRx2', '081234567890', 'customer'),
+(3, 'Bima Petugas Gerbang', 'petugas@gelartikar.id', '$2b$10$lGUPYUjX4HD.RHSvqnIYP.OMbxaAMblB2KtJpy3en3CCNCE2YhwXK', '081355577799', 'staff');
 
 -- 2. Artists
 INSERT IGNORE INTO artists (id, name, genre, bio, image_url, spotify_url, instagram_url) VALUES
@@ -209,15 +235,22 @@ INSERT IGNORE INTO ticket_tiers (id, event_id, name, price, total_quota, sold_co
 (11, 4, 'Reguler', 140000.00, 1500, 380, 'Masuk untuk satu orang.', '["Berlaku Sabtu, 8 Mei","Gelang kain festival"]', 'active');
 
 -- 6. Contoh pesanan
-INSERT IGNORE INTO orders (id, order_code, user_id, event_id, total_amount, customer_name, customer_email, customer_phone, customer_id_card, status) VALUES
-(1, 'GT-7K2M9Q', 2, 1, 505000.00, 'Raditya Pratama', 'raditya@example.com', '081234567890', '3171029384756102', 'paid'),
-(2, 'GT-P4X8WD', NULL, 1, 410000.00, 'Siti Nurhaliza', 'siti.nur@example.com', '085712349911', '3201948572019283', 'pending');
+INSERT IGNORE INTO orders (id, order_code, user_id, event_id, total_amount, customer_name, customer_email, customer_phone, customer_id_card, status, expires_at) VALUES
+(1, 'GT-7K2M9Q', 2, 1, 505000.00, 'Raditya Pratama', 'raditya@example.com', '081234567890', '3171029384756102', 'paid', NOW()),
+(2, 'GT-P4X8WD', NULL, 1, 410000.00, 'Siti Nurhaliza', 'siti.nur@example.com', '085712349911', '3201948572019283', 'waiting_verification', DATE_ADD(NOW(), INTERVAL 24 HOUR));
 
 INSERT IGNORE INTO order_items (id, order_id, ticket_tier_id, ticket_code, quantity, unit_price, subtotal) VALUES
 (1, 1, 4, 'GT-JKT-7K2M9Q-1', 1, 495000.00, 495000.00),
 (2, 2, 2, 'GT-JKT-P4X8WD-1', 2, 200000.00, 400000.00);
 
-INSERT IGNORE INTO payments (id, order_id, payment_method, payment_reference, amount, proof_image_url, status, verified_at, verified_by) VALUES
-(1, 1, 'qris', 'QRIS-7K2M9Q', 505000.00, NULL, 'verified', NOW(), 1),
-(2, 2, 'virtual_account', '8808 0812 3412 9911', 410000.00, NULL, 'pending', NULL, NULL);
+INSERT IGNORE INTO payments (id, order_id, payment_method, payment_reference, amount, proof_image_url, sender_name, sender_bank, confirmed_at, status, verified_at, verified_by) VALUES
+(1, 1, 'bank_transfer', 'TRF-7K2M9Q', 505000.00, NULL, 'Raditya Pratama', 'BCA', NOW(), 'verified', NOW(), 1),
+(2, 2, 'bank_transfer', 'TRF-P4X8WD', 410000.00, NULL, 'Siti Nurhaliza', 'Mandiri', NOW(), 'pending', NULL, NULL);
+
+INSERT IGNORE INTO order_status_logs (id, order_id, from_status, to_status, actor_id, actor_role, note) VALUES
+(1, 1, NULL, 'pending', 2, 'customer', 'Pesanan dibuat. Batas bayar 24 jam.'),
+(2, 1, 'pending', 'waiting_verification', 2, 'customer', 'Pembeli mengonfirmasi transfer dari BCA a.n. Raditya Pratama.'),
+(3, 1, 'waiting_verification', 'paid', 1, 'admin', 'Pembayaran diverifikasi panitia. E-tiket aktif.'),
+(4, 2, NULL, 'pending', NULL, 'customer', 'Pesanan dibuat. Batas bayar 24 jam.'),
+(5, 2, 'pending', 'waiting_verification', NULL, 'customer', 'Pembeli mengonfirmasi transfer dari Mandiri a.n. Siti Nurhaliza.');
 

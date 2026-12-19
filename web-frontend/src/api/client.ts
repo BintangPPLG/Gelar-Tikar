@@ -5,7 +5,25 @@ export interface User {
   name: string;
   email: string;
   phone?: string;
-  role: 'admin' | 'customer';
+  role: Role;
+  created_at?: string;
+}
+
+/** customer = pembeli, staff = petugas gerbang, admin = panitia. */
+export type Role = 'admin' | 'staff' | 'customer';
+
+/** Status booking, urut sesuai alur. */
+export type OrderStatus = 'pending' | 'waiting_verification' | 'paid' | 'completed' | 'cancelled' | 'rejected' | 'expired';
+
+export interface StatusLog {
+  id: number;
+  order_id: number;
+  from_status: OrderStatus | null;
+  to_status: OrderStatus;
+  actor_name?: string | null;
+  actor_role?: Role | 'system' | null;
+  note?: string | null;
+  created_at: string;
 }
 
 export interface Artist {
@@ -78,6 +96,9 @@ export interface Payment {
   status: 'pending' | 'verified' | 'rejected';
   payment_time?: string;
   verified_at?: string;
+  sender_name?: string | null;
+  sender_bank?: string | null;
+  confirmed_at?: string | null;
 }
 
 export interface Order {
@@ -93,10 +114,14 @@ export interface Order {
   customer_email: string;
   customer_phone: string;
   customer_id_card?: string;
-  status: 'pending' | 'paid' | 'rejected' | 'cancelled';
+  status: OrderStatus;
+  channel?: 'web' | 'mobile';
   created_at: string;
+  expires_at?: string | null;
+  checked_in_at?: string | null;
   items?: OrderItem[];
   payment?: Payment;
+  history?: StatusLog[];
 }
 
 export interface DashboardMetrics {
@@ -104,6 +129,11 @@ export interface DashboardMetrics {
   totalOrders: number;
   paidOrdersCount: number;
   pendingOrdersCount: number;
+  waitingVerificationCount: number;
+  checkedInCount: number;
+  statusCounts: Record<OrderStatus, number>;
+  channelCounts: { web: number; mobile: number };
+  todayOrdersCount: number;
   rejectedOrdersCount: number;
   ticketsPaidThroughWeb: number;
   storage: 'mysql' | 'memory';
@@ -116,6 +146,13 @@ export interface DashboardMetrics {
 
 export const TOKEN_KEY = 'gelartikar_token';
 export const USER_KEY = 'gelartikar_user';
+
+/** Error dari server. `errors` berisi pesan per kolom (dari validasi server). */
+export class ApiError extends Error {
+  constructor(message: string, public errors: Record<string, string> = {}, public status = 0) {
+    super(message);
+  }
+}
 
 // Request Helper
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
@@ -137,7 +174,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.message || `Request failed with status ${response.status}`);
+    throw new ApiError(data.message || `Permintaan gagal (status ${response.status}).`, data.errors || {}, response.status);
   }
 
   return data;
@@ -219,6 +256,20 @@ export const api = {
       }),
     getMyOrders: () => request<{ success: boolean; data: Order[] }>('/orders'),
     getByCode: (code: string) => request<{ success: boolean; data: Order }>(`/orders/${encodeURIComponent(code)}`),
+    /** Sama dengan getByCode, tapi server ikut menanyakan status pembayaran ke Midtrans. */
+    sync: (code: string) => request<{ success: boolean; data: Order }>(`/orders/${encodeURIComponent(code)}/sync`, { method: 'POST' }),
+    pay: (code: string) => request<{ success: boolean; data: { token: string } }>(`/orders/${encodeURIComponent(code)}/pay`, { method: 'POST' }),
+    /** Pembeli konfirmasi sudah transfer: pending → waiting_verification. */
+    confirm: (code: string, body: { sender_name: string; sender_bank: string; amount: number }) =>
+      request<{ success: boolean; message: string; data: Order }>(`/orders/${encodeURIComponent(code)}/confirm`, { method: 'POST', body: JSON.stringify(body) }),
+    /** Pembeli membatalkan pesanan yang belum dibayar. */
+    cancel: (code: string, reason?: string) =>
+      request<{ success: boolean; message: string; data: Order }>(`/orders/${encodeURIComponent(code)}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  },
+
+  payments: {
+    config: () =>
+      request<{ success: boolean; data: { enabled: boolean; client_key: string; snap_url: string; is_production: boolean } }>('/payments/config'),
   },
 
   // Artists
@@ -244,10 +295,20 @@ export const api = {
   admin: {
     getDashboard: () => request<{ success: boolean; data: DashboardMetrics }>('/admin/dashboard'),
     getAllOrders: () => request<{ success: boolean; data: Order[] }>('/admin/orders'),
-    verifyOrder: (id: number, status: 'verified' | 'rejected') =>
+    verifyOrder: (id: number, status: 'verified' | 'rejected', note?: string) =>
       request<{ success: boolean; message: string; data: Order }>(`/admin/orders/${id}/verify`, {
         method: 'PATCH',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, note }),
       }),
+    getUsers: () => request<{ success: boolean; data: User[] }>('/admin/users'),
+    setRole: (id: number, role: Role) =>
+      request<{ success: boolean; message: string; data: User }>(`/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
+  },
+
+  // Petugas gerbang
+  staff: {
+    lookup: (code: string) => request<{ success: boolean; data: Order }>(`/staff/tickets/${encodeURIComponent(code)}`),
+    checkIn: (code: string) => request<{ success: boolean; message: string; data: Order }>('/staff/checkin', { method: 'POST', body: JSON.stringify({ code }) }),
+    recent: () => request<{ success: boolean; data: Order[] }>('/staff/checkins'),
   },
 };

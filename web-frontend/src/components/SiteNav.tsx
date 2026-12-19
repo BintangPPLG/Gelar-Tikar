@@ -5,12 +5,13 @@ import { href } from '../lib/router';
 import { cx } from './ui';
 
 export function SiteNav({ current }: { current: string }) {
-  const { user, isLoggedIn, isAdmin, logout } = useAuth();
+  const { user, isLoggedIn, isAdmin, isStaff, isCustomer, logout } = useAuth();
   const [open, setOpen] = useState(false);
 
   const links: { to: string; label: string; key: string }[] = [
     { to: '/', label: 'Acara', key: 'home' },
-    ...(isLoggedIn && !isAdmin ? [{ to: '/tiket-saya', label: 'Tiket saya', key: 'tickets' }] : []),
+    ...(isCustomer ? [{ to: '/tiket-saya', label: 'Tiket saya', key: 'tickets' }] : []),
+    ...(isStaff || isAdmin ? [{ to: '/petugas', label: 'Gerbang', key: 'gate' }] : []),
     ...(isAdmin ? [{ to: '/admin', label: 'Panel panitia', key: 'admin' }] : []),
   ];
 
@@ -34,7 +35,10 @@ export function SiteNav({ current }: { current: string }) {
           ))}
           {isLoggedIn ? (
             <span className="flex items-center gap-4 border-l border-felt-line pl-6">
-              <span className="text-chalk-dim">{user?.name?.split(' ')[0]}</span>
+              <span className="text-chalk-dim">
+                {user?.name?.split(' ')[0]}
+                <span className="ml-1.5 text-[0.8125rem] opacity-80">· {user?.role === 'admin' ? 'panitia' : user?.role === 'staff' ? 'petugas' : 'pembeli'}</span>
+              </span>
               <button onClick={logout} className="text-chalk-dim underline decoration-chalk/40 hover:text-chalk">
                 Keluar
               </button>

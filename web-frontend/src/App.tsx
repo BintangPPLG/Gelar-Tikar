@@ -8,6 +8,7 @@ import { OrderPage } from './pages/OrderPage';
 import { MyTicketsPage } from './pages/MyTicketsPage';
 import { AuthPage } from './pages/AuthPage';
 import { AdminPage } from './pages/AdminPage';
+import { StaffPage } from './pages/StaffPage';
 
 /*
   Peta halaman (hash router):
@@ -18,6 +19,7 @@ import { AdminPage } from './pages/AdminPage';
   #/pesanan/:kode        status pembayaran dan e-tiket
   #/tiket-saya           semua pesanan milik akun
   #/admin/:tab           panel panitia (khusus admin)
+  #/petugas              gerbang masuk / check-in tiket (petugas & admin)
 */
 function Routes() {
   const { path, query } = useRoute();
@@ -48,6 +50,10 @@ function Routes() {
     case 'admin':
       page = <AdminPage tab={second} />;
       nav = 'admin';
+      break;
+    case 'petugas':
+      page = <StaffPage />;
+      nav = 'gate';
       break;
     default:
       page = <EventPage key="home" />;

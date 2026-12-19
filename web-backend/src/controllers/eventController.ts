@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import { dbRepository } from '../services/store.js';
+import { validateEvent } from '../utils/validation.js';
+import { invalid } from './orderController.js';
 
 export const eventController = {
   // GET /api/events
@@ -31,10 +33,8 @@ export const eventController = {
   async create(req: Request, res: Response) {
     try {
       const eventData = req.body;
-      if (!eventData.title || !eventData.venue_name || !eventData.event_date) {
-        res.status(400).json({ success: false, message: 'Data event tidak lengkap.' });
-        return;
-      }
+      const errors = validateEvent(eventData);
+      if (Object.keys(errors).length) return invalid(res, errors);
       const slug = eventData.slug || eventData.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       const newEvent = await dbRepository.createEvent({
         ...eventData,
@@ -67,6 +67,10 @@ export const eventController = {
     try {
       const id = Number(req.params.id);
       const { status } = req.body;
+      if (!['open', 'closed', 'sold_out', 'draft'].includes(status)) {
+        res.status(422).json({ success: false, message: 'Status penjualan tidak dikenal.' });
+        return;
+      }
       const updated = await dbRepository.updateEvent(id, { status });
       if (!updated) {
         res.status(404).json({ success: false, message: 'Event tidak ditemukan.' });

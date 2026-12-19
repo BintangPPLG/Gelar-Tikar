@@ -38,7 +38,8 @@ export const dayLabel = (iso: string) =>
 
 export const cityOf = (title: string) => title.replace(/^Gelar Tikar\s+\d{4}\s*/i, '').trim() || title;
 
-export const paymentLabel = (m?: string) => (m === 'virtual_account' ? 'Virtual Account' : m === 'qris' ? 'QRIS' : m || '-');
+export const paymentLabel = (m?: string) =>
+  m === 'virtual_account' ? 'Virtual Account' : m === 'qris' ? 'QRIS' : m === 'bank_transfer' ? 'Transfer bank' : m || '-';
 
 /** Gerbang masuk: pemegang tiket terusan punya jalur sendiri di Gerbang 2. */
 export const gateFor = (tierName?: string) => (tierName && /terusan/i.test(tierName) ? 'Gerbang 2' : 'Gerbang 1');

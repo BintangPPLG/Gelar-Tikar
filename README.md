@@ -1,67 +1,61 @@
-# Gelar Tikar · Web Tiket Festival
+# Gelar Tikar · Sistem Booking Tiket Festival
 
-Web pemesanan tiket untuk festival band dan indie lokal **Gelar Tikar 2027** (acara fiktif, dibuat untuk tugas sekolah).
-Satu web dipakai tiga peran: **tamu**, **pembeli** (akun terdaftar), dan **panitia** (admin).
+Sistem pemesanan tiket untuk festival band dan indie lokal **Gelar Tikar 2027** (acara fiktif, dibuat untuk tugas sekolah).
 
-- `web-backend/` · REST API: Express + TypeScript, MySQL (mysql2), password bcrypt, login JWT.
-- `web-frontend/` · Tampilan: React + Vite + Tailwind CSS.
+- `web-backend/` · REST API: Express + TypeScript, MySQL (mysql2), password bcrypt, login JWT, validasi server.
+- `web-frontend/` · Web: React + Vite + Tailwind CSS (pembeli, petugas gerbang, panitia).
+- `mobile-app/` · Aplikasi HP: React Native (Expo) khusus **pembeli**. Booking dari HP langsung muncul di panel panitia web.
+
+**Dokumentasi lengkap untuk laporan** (peran, hak akses, diagram status booking, validasi, skenario demo):
+[docs/ALUR-SISTEM.md](docs/ALUR-SISTEM.md).
 
 ## Menjalankan
 
 1. (Opsional) Nyalakan MySQL (mis. Laragon), lalu impor `web-backend/database/schema.sql`.
    Bila MySQL tidak menyala, backend otomatis memakai data contoh di memori (data kembali ke awal saat server dimatikan).
-2. Backend (terminal 1):
-   ```bash
-   cd web-backend
-   npm run dev
-   ```
-   API: `http://localhost:5000/api`
-3. Frontend (terminal 2):
-   ```bash
-   cd web-frontend
-   npm run dev
-   ```
-   Web: `http://localhost:5173`
+2. Backend: `cd web-backend && npm run dev` → API `http://localhost:5000/api`
+3. Web: `cd web-frontend && npm run dev` → `http://localhost:5173`
+4. Mobile: `cd mobile-app && npx expo start` → pindai QR dengan Expo Go (lihat [mobile-app/README.md](mobile-app/README.md)).
 
 Pengaturan database ada di `web-backend/.env` (lihat `.env.example`).
 
-## Akun demo
+## Peran & akun demo
 
-| Peran   | Email                 | Password      |
-| ------- | --------------------- | ------------- |
-| Panitia | `admin@gelartikar.id` | `Admin12345!` |
-| Pembeli | `raditya@example.com` | `User12345!`  |
+| Peran | Email | Password | Memakai |
+| --- | --- | --- | --- |
+| Pembeli (`customer`) | `raditya@example.com` | `User12345!` | web & mobile |
+| Petugas gerbang (`staff`) | `petugas@gelartikar.id` | `Petugas12345!` | web › Gerbang |
+| Panitia (`admin`) | `admin@gelartikar.id` | `Admin12345!` | web › Panel panitia |
 
-Di halaman Masuk ada tombol "Isi akun pembeli" dan "Isi akun panitia".
+## Alur booking singkat
 
-## Alur
+`Menunggu pembayaran` → `Menunggu verifikasi` → `Lunas (e-tiket aktif)` → `Selesai (sudah check-in)`.
+Cabang: `Dibatalkan` (oleh pembeli), `Ditolak` (oleh panitia, wajib alasan), `Kedaluwarsa` (tidak dibayar 24 jam).
+Ketiganya mengembalikan kuota. Setiap perubahan status tercatat di riwayat (siapa, kapan, catatan).
 
-**Pembeli**
-
-1. Buka beranda: papan acara berisi tanggal, tempat, jadwal per hari, dan harga mulai.
-2. Pilih kategori tiket dan jumlah (maksimal 4 per pesanan), lalu klik **Pesan**.
-   Bila belum masuk, pembeli diarahkan ke halaman Masuk/Daftar lalu kembali ke formulir pesanan.
-3. Isi data pemegang tiket, pilih **QRIS** atau **Virtual Account**, centang persetujuan, lalu **Buat pesanan**.
-   Kuota langsung disimpan untuk pesanan itu (stok berkurang) supaya tidak terjual melebihi kuota.
-4. Halaman pesanan menampilkan instruksi bayar (simulasi) dan status **Menunggu verifikasi**. Status dicek ulang otomatis tiap 10 detik.
-5. Setelah panitia menyetujui, status menjadi **Lunas** dan e-tiket dengan kode QR muncul di halaman pesanan dan di **Tiket saya**.
-
-**Panitia** (menu *Panel panitia*)
-
-- **Pesanan**: periksa pembayaran yang menunggu, lalu **Setujui** (e-tiket aktif) atau **Tolak** (kuota dikembalikan). Pesanan yang sudah diproses tidak bisa diproses dua kali.
-- **Ringkasan**: pendapatan terverifikasi, jumlah pesanan per status, dan sisa kuota per acara.
-- **Kategori tiket**: ubah harga, kuota, dan status jual; tambah kategori. Kategori yang sudah pernah dipesan tidak bisa dihapus (tutup penjualannya saja).
-- **Acara**: buka/tutup penjualan; tambah acara di kota baru (dibuat dalam keadaan ditutup sampai kategori tiketnya siap).
-- **Band**: tambah dan hapus penampil.
-
-**Aturan yang dijaga backend**
-
-- Memesan wajib login; pembeli hanya bisa melihat pesanannya sendiri.
-- Jumlah tiket 1–4 per pesanan; tidak bisa memesan bila acara ditutup, kategori tidak dijual, atau kuota kurang.
-- Biaya layanan Rp10.000 per pesanan.
-- Saat memakai MySQL, pembuatan pesanan dan verifikasi berjalan dalam transaksi dengan penguncian baris kategori (`SELECT ... FOR UPDATE`), jadi dua pembeli tidak bisa mengambil sisa kuota yang sama.
+1. **Pembeli** (web/HP) memilih acara & kategori, mengisi data (divalidasi), lalu membuat pesanan. Kuota langsung disimpan.
+2. **Pembeli** transfer lalu mengisi konfirmasi (bank, nama, nominal harus tepat). QRIS/VA lewat Midtrans langsung lunas.
+3. **Panitia** menyetujui atau menolak di *Panel panitia › Pesanan › Perlu verifikasi* (label asal WEB/MOBILE).
+4. **Petugas gerbang** memindai/mengetik kode tiket di *Gerbang* → check-in → pesanan **Selesai**. Tiket tidak bisa dipakai dua kali.
 
 ## Struktur database
 
 Lihat `web-backend/database/schema.sql`: `users`, `artists`, `events`, `event_artists` (jadwal), `ticket_tiers`, `orders`, `order_items`, `payments`.
-Status pesanan: `pending` → `paid` atau `rejected`.
+Ditambah `order_status_logs` (riwayat status). Status pesanan: lihat [docs/ALUR-SISTEM.md](docs/ALUR-SISTEM.md).
+
+## Pembayaran Midtrans (Sandbox)
+
+1. Login ke https://dashboard.sandbox.midtrans.com → **Settings → Access Keys**, salin *Server Key* dan *Client Key* (awalan `SB-Mid-…`).
+2. Isi di `web-backend/.env`:
+   ```
+   MIDTRANS_SERVER_KEY=SB-Mid-server-xxxx
+   MIDTRANS_CLIENT_KEY=SB-Mid-client-xxxx
+   MIDTRANS_IS_PRODUCTION=false
+   ```
+3. Restart backend. Di halaman pesanan muncul tombol **Bayar sekarang** (popup Snap). Bila key kosong, web kembali ke pembayaran simulasi + verifikasi admin.
+4. Status lunas dicek otomatis ke Midtrans (tiap 10 detik dan setelah popup ditutup), jadi jalan di localhost tanpa webhook.
+   Untuk webhook (opsional, butuh URL publik mis. ngrok): isi *Payment Notification URL* di Settings → Configuration dengan
+   `https://<url-publik>/api/payments/midtrans/notification`.
+5. Uji bayar pakai simulator sandbox: https://simulator.sandbox.midtrans.com (QRIS/GoPay, VA BCA/BNI/BRI, dll).
+
+Lunas → pesanan `paid` (e-tiket aktif). Gagal/ditolak gateway → `rejected` dan kuota dikembalikan. Transfer bank selalu memakai verifikasi panitia.

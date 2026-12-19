@@ -5,7 +5,9 @@ import { ticketController } from '../controllers/ticketController.js';
 import { orderController } from '../controllers/orderController.js';
 import { artistController } from '../controllers/artistController.js';
 import { adminController } from '../controllers/adminController.js';
-import { authMiddleware, adminOnlyMiddleware } from '../middleware/auth.js';
+import { paymentController } from '../controllers/paymentController.js';
+import { staffController } from '../controllers/staffController.js';
+import { authMiddleware, adminOnlyMiddleware, requireRole } from '../middleware/auth.js';
 
 const router = Router();
 
@@ -32,11 +34,20 @@ router.post('/tickets', adminOnlyMiddleware, ticketController.create);
 router.patch('/tickets/:id', adminOnlyMiddleware, ticketController.update);
 router.delete('/tickets/:id', adminOnlyMiddleware, ticketController.delete);
 
-// --- Order Routes ---
-// Pesan tiket wajib login supaya pesanan tercatat di akun pembeli.
-router.post('/orders', authMiddleware, orderController.create);
+// --- Order / Booking Routes (peran: customer) ---
+// Alur: pending → (konfirmasi bayar) waiting_verification → (admin) paid → (petugas) completed.
+const customerOnly = requireRole('customer');
+router.post('/orders', customerOnly, orderController.create);
 router.get('/orders', authMiddleware, orderController.getMyOrders);
 router.get('/orders/:code', authMiddleware, orderController.getByCode);
+router.post('/orders/:code/confirm', customerOnly, orderController.confirmPayment);
+router.post('/orders/:code/cancel', customerOnly, orderController.cancel);
+
+// --- Payment Gateway (Midtrans Snap) ---
+router.get('/payments/config', paymentController.config);
+router.post('/orders/:code/pay', customerOnly, paymentController.pay);
+router.post('/orders/:code/sync', authMiddleware, paymentController.sync);
+router.post('/payments/midtrans/notification', paymentController.notification);
 
 // --- Artist Routes ---
 router.get('/artists', artistController.getAll);
@@ -48,5 +59,13 @@ router.delete('/artists/:id', adminOnlyMiddleware, artistController.delete);
 router.get('/admin/dashboard', adminOnlyMiddleware, adminController.getDashboard);
 router.get('/admin/orders', adminOnlyMiddleware, adminController.getAllOrders);
 router.patch('/admin/orders/:id/verify', adminOnlyMiddleware, adminController.verifyOrder);
+router.get('/admin/users', adminOnlyMiddleware, adminController.getUsers);
+router.patch('/admin/users/:id/role', adminOnlyMiddleware, adminController.setRole);
+
+// --- Petugas Gerbang (peran: staff, admin juga boleh) ---
+const gate = requireRole('staff', 'admin');
+router.get('/staff/tickets/:code', gate, staffController.lookup);
+router.post('/staff/checkin', gate, staffController.checkIn);
+router.get('/staff/checkins', gate, staffController.recent);
 
 export default router;

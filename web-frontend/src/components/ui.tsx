@@ -65,10 +65,13 @@ export function Paper({
 // Status memakai tinta dan satu merah stempel saja:
 // menunggu = garis tinta putus-putus, lunas = stempel merah, ditolak = stempel merah dicoret.
 const STATUS: Record<Order['status'], { label: string; cls: string }> = {
-  pending: { label: 'Menunggu verifikasi', cls: 'stamp-pending' },
+  pending: { label: 'Menunggu bayar', cls: 'stamp-pending' },
+  waiting_verification: { label: 'Menunggu verifikasi', cls: 'stamp-pending' },
   paid: { label: 'Lunas', cls: 'stamp-paid' },
+  completed: { label: 'Selesai', cls: 'stamp-paid' },
   rejected: { label: 'Ditolak', cls: 'stamp-rejected' },
-  cancelled: { label: 'Dibatalkan', cls: 'stamp-pending' },
+  cancelled: { label: 'Dibatalkan', cls: 'stamp-rejected' },
+  expired: { label: 'Kedaluwarsa', cls: 'stamp-rejected' },
 };
 
 export function StatusStamp({ status, className }: { status: Order['status']; className?: string }) {

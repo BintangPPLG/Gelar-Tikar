@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Minus, Plus } from '@phosphor-icons/react';
-import { api, Event, TicketTier } from '../api/client';
+import { api, ApiError, Event, TicketTier } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { go, href } from '../lib/router';
 import { cityOf, dateRange, rupiah, MAX_PER_ORDER, SERVICE_FEE } from '../lib/format';
+import { checkIdCard, checkName, checkPhone, collect, normPhone } from '../lib/validation';
 import { BoardText, ErrorNote, Field, Loading, Paper, Tear, cx } from '../components/ui';
 
-type Method = 'qris' | 'virtual_account';
+type Method = 'qris' | 'virtual_account' | 'bank_transfer';
 
 export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQty: number }) {
-  const { user, isLoggedIn, isLoading, isAdmin } = useAuth();
+  const { user, isLoggedIn, isLoading, isCustomer } = useAuth();
   const [data, setData] = useState<{ event: Event; tier: TicketTier } | null>(null);
   const [loadError, setLoadError] = useState('');
 
@@ -17,7 +18,7 @@ export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQt
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [idCard, setIdCard] = useState('');
-  const [method, setMethod] = useState<Method>('qris');
+  const [method, setMethod] = useState<Method>('bank_transfer');
   const [agree, setAgree] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState('');
@@ -69,11 +70,13 @@ export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQt
   const total = subtotal + SERVICE_FEE;
 
   const validate = () => {
-    const e: Record<string, string> = {};
-    if (name.trim().length < 3) e.name = 'Tulis nama lengkap sesuai kartu identitas.';
-    if (!/^0\d{9,13}$/.test(phone.replace(/[\s-]/g, ''))) e.phone = 'Nomor HP diawali 0, 10 sampai 14 angka. Contoh: 081234567890.';
-    if (idCard && !/^\d{8,16}$/.test(idCard)) e.idCard = 'Isi dengan angka saja (8 sampai 16 digit), atau kosongkan.';
-    if (!agree) e.agree = 'Centang persetujuan dulu sebelum memesan.';
+    const e = collect({
+      name: checkName(name, 'Nama pemegang tiket'),
+      phone: checkPhone(phone),
+      idCard: checkIdCard(idCard),
+      qty: qty >= 1 && qty <= maxQty ? null : `Jumlah tiket 1 sampai ${maxQty}.`,
+      agree: agree ? null : 'Centang persetujuan dulu sebelum memesan.',
+    });
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -90,12 +93,17 @@ export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQt
         quantity: qty,
         customer_name: name.trim(),
         customer_email: user.email,
-        customer_phone: phone.replace(/[\s-]/g, ''),
+        customer_phone: normPhone(phone),
         customer_id_card: idCard || undefined,
         payment_method: method,
       });
       go(`/pesanan/${res.data.order_code}?baru=1`);
     } catch (e: any) {
+      if (e instanceof ApiError && Object.keys(e.errors).length) {
+        // Nama kolom dari server dipetakan ke nama kolom di formulir ini.
+        const map: Record<string, string> = { customer_name: 'name', customer_phone: 'phone', customer_id_card: 'idCard', quantity: 'qty' };
+        setErrors(Object.fromEntries(Object.entries(e.errors).map(([k, v]) => [map[k] || k, v])));
+      }
       setSubmitError(e.message || 'Pesanan gagal dibuat. Coba lagi.');
       setSending(false);
     }
@@ -108,9 +116,9 @@ export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQt
       </a>
       <BoardText as="h1" text="Pesan tiket" className="b-lg mt-4 block" />
 
-      {isAdmin ? (
+      {!isCustomer ? (
         <Paper className="mt-6 max-w-xl p-6">
-          <p>Akun panitia tidak dipakai untuk membeli tiket. Masuk dengan akun pembeli untuk mencoba alur pemesanan.</p>
+          <p>Akun panitia dan petugas gerbang tidak dipakai untuk membeli tiket. Masuk dengan akun pembeli untuk mencoba alur pemesanan.</p>
         </Paper>
       ) : !available ? (
         <Paper className="mt-6 max-w-xl p-6">
@@ -129,25 +137,26 @@ export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQt
 
               <div className="mt-5 grid gap-5 sm:grid-cols-2">
                 <Field label="Nama lengkap" id="nama" error={errors.name} className="sm:col-span-2">
-                  <input id="nama" className="field" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" aria-invalid={!!errors.name} />
+                  <input id="nama" className="field" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={100} aria-invalid={!!errors.name} />
                 </Field>
                 <Field label="Email akun" id="email" hint="E-tiket dikirim ke akun ini.">
                   <input id="email" className="field bg-paper-warm text-ink-soft" value={user?.email || ''} readOnly />
                 </Field>
                 <Field label="Nomor HP (WhatsApp)" id="hp" error={errors.phone}>
-                  <input id="hp" className="field tnum" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" placeholder="081234567890" aria-invalid={!!errors.phone} />
+                  <input id="hp" className="field tnum" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d+\s-]/g, ''))} autoComplete="tel" maxLength={18} placeholder="081234567890" aria-invalid={!!errors.phone} />
                 </Field>
                 <Field label="Nomor KTP / kartu pelajar" id="ktp" hint="Opsional." error={errors.idCard} className="sm:col-span-2">
-                  <input id="ktp" className="field tnum" inputMode="numeric" value={idCard} onChange={(e) => setIdCard(e.target.value.replace(/\D/g, ''))} aria-invalid={!!errors.idCard} />
+                  <input id="ktp" className="field tnum" inputMode="numeric" value={idCard} onChange={(e) => setIdCard(e.target.value.replace(/\D/g, '').slice(0, 16))} aria-invalid={!!errors.idCard} />
                 </Field>
               </div>
             </fieldset>
 
             <fieldset className="mt-8">
               <legend className="font-board text-[1.25rem] font-medium">Cara bayar</legend>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div className="mt-3 grid gap-3 sm:grid-cols-3">
                 {(
                   [
+                    ['bank_transfer', 'Transfer bank', 'Transfer manual, lalu konfirmasi. Panitia memverifikasi.'],
                     ['qris', 'QRIS', 'Pindai kode QR dengan aplikasi bank atau dompet digital.'],
                     ['virtual_account', 'Virtual Account', 'Transfer ke nomor rekening khusus pesanan ini.'],
                   ] as [Method, string, string][]
@@ -209,6 +218,7 @@ export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQt
                 </div>
               </dl>
 
+              {errors.qty && <p className="mt-2 text-[0.875rem] text-stamp">{errors.qty}</p>}
               {submitError && (
                 <div className="mt-4">
                   <ErrorNote>{submitError}</ErrorNote>
@@ -217,7 +227,7 @@ export function CheckoutPage({ tierId, initialQty }: { tierId: number; initialQt
               <button type="submit" className="btn btn-stamp mt-5 w-full" disabled={sending}>
                 {sending ? 'Membuat pesanan…' : 'Buat pesanan'}
               </button>
-              <p className="mt-3 text-[0.8125rem] text-ink-soft">Kuota disimpan untukmu begitu pesanan dibuat. Instruksi pembayaran muncul di langkah berikutnya.</p>
+              <p className="mt-3 text-[0.8125rem] text-ink-soft">Kuota disimpan untukmu begitu pesanan dibuat. Bayar dalam 24 jam; lewat dari itu pesanan kedaluwarsa dan kuota dilepas.</p>
             </Paper>
           </div>
         </form>

@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import apiRouter from './routes/api.js';
 import { testDbConnection } from './config/db.js';
+import { dbRepository } from './services/store.js';
 
 dotenv.config();
 
@@ -13,7 +14,7 @@ const PORT = process.env.PORT || 5000;
 app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Client'],
 }));
 
 // Body parsers
@@ -48,4 +49,8 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 app.listen(PORT, async () => {
   console.log(`[Gelar Tikar] API berjalan di http://localhost:${PORT}/api`);
   await testDbConnection();
+  // Pesanan yang lewat batas bayar 24 jam otomatis menjadi "expired" dan kuotanya kembali.
+  const sweep = () => dbRepository.expireOverdue().then((n) => n && console.log(`[Booking] ${n} pesanan kedaluwarsa.`)).catch(() => {});
+  sweep();
+  setInterval(sweep, 60_000);
 });

@@ -1,7 +1,7 @@
 // Data contoh festival "Gelar Tikar" (fiktif, untuk tugas sekolah).
 // Dipakai saat MySQL tidak tersambung. Isinya sama dengan bagian SEEDER di database/schema.sql.
 import bcrypt from 'bcryptjs';
-import type { User, Artist, Event, LineupSlot, TicketTier, Order } from './store.js';
+import type { User, Artist, Event, LineupSlot, TicketTier, Order, StatusLog } from './store.js';
 
 export const seedUsers: User[] = [
   {
@@ -19,6 +19,14 @@ export const seedUsers: User[] = [
     password: bcrypt.hashSync('User12345!', 10),
     phone: '081234567890',
     role: 'customer',
+  },
+  {
+    id: 3,
+    name: 'Bima Petugas Gerbang',
+    email: 'petugas@gelartikar.id',
+    password: bcrypt.hashSync('Petugas12345!', 10),
+    phone: '081355577799',
+    role: 'staff',
   },
 ];
 
@@ -141,8 +149,10 @@ export const seedTiers: TicketTier[] = [
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
 
+// Pesanan contoh: satu untuk setiap status booking, supaya alurnya bisa didemokan langsung.
 export const seedOrders: Order[] = [
   {
+    // Lunas, e-tiket aktif (siap check-in)
     id: 1,
     order_code: 'GT-7K2M9Q',
     user_id: 2,
@@ -153,11 +163,14 @@ export const seedOrders: Order[] = [
     customer_phone: '081234567890',
     customer_id_card: '3171029384756102',
     status: 'paid',
+    channel: 'web',
     created_at: hoursAgo(50),
+    expires_at: hoursAgo(26),
     items: [{ id: 1, order_id: 1, ticket_tier_id: 4, tier_name: 'Terusan 3 Hari', ticket_code: 'GT-JKT-7K2M9Q-1', quantity: 1, unit_price: 495000, subtotal: 495000 }],
-    payment: { id: 1, order_id: 1, payment_method: 'qris', payment_reference: 'QRIS-7K2M9Q', amount: 505000, status: 'verified', payment_time: hoursAgo(50), verified_at: hoursAgo(48) },
+    payment: { id: 1, order_id: 1, payment_method: 'bank_transfer', payment_reference: 'TRF-7K2M9Q', amount: 505000, status: 'verified', payment_time: hoursAgo(50), sender_name: 'Raditya Pratama', sender_bank: 'BCA', confirmed_at: hoursAgo(49), verified_at: hoursAgo(48) },
   },
   {
+    // Sudah konfirmasi transfer, menunggu verifikasi panitia
     id: 2,
     order_code: 'GT-P4X8WD',
     user_id: null,
@@ -167,9 +180,109 @@ export const seedOrders: Order[] = [
     customer_email: 'siti.nur@example.com',
     customer_phone: '085712349911',
     customer_id_card: '3201948572019283',
-    status: 'pending',
+    status: 'waiting_verification',
+    channel: 'mobile',
     created_at: hoursAgo(3),
+    expires_at: hoursAgo(-21),
     items: [{ id: 2, order_id: 2, ticket_tier_id: 2, tier_name: 'Tiket Sabtu', ticket_code: 'GT-JKT-P4X8WD-1', quantity: 2, unit_price: 200000, subtotal: 400000 }],
-    payment: { id: 2, order_id: 2, payment_method: 'virtual_account', payment_reference: '8808 0812 3412 9911', amount: 410000, status: 'pending', payment_time: hoursAgo(3) },
+    payment: { id: 2, order_id: 2, payment_method: 'bank_transfer', payment_reference: 'TRF-P4X8WD', amount: 410000, status: 'pending', payment_time: hoursAgo(3), sender_name: 'Siti Nurhaliza', sender_bank: 'Mandiri', confirmed_at: hoursAgo(2) },
   },
+  {
+    // Baru dibuat, belum dibayar
+    id: 3,
+    order_code: 'GT-H3N7RB',
+    user_id: 2,
+    event_id: 2,
+    total_amount: 310000,
+    customer_name: 'Raditya Pratama',
+    customer_email: 'raditya@example.com',
+    customer_phone: '081234567890',
+    status: 'pending',
+    channel: 'web',
+    created_at: hoursAgo(1),
+    expires_at: hoursAgo(-23),
+    items: [{ id: 3, order_id: 3, ticket_tier_id: 5, tier_name: 'Reguler', ticket_code: 'GT-BDG-H3N7RB-1', quantity: 2, unit_price: 150000, subtotal: 300000 }],
+    payment: { id: 3, order_id: 3, payment_method: 'bank_transfer', payment_reference: 'TRF-H3N7RB', amount: 310000, status: 'pending', payment_time: hoursAgo(1) },
+  },
+  {
+    // Selesai: sudah check-in di gerbang
+    id: 4,
+    order_code: 'GT-Z9C4LT',
+    user_id: null,
+    event_id: 3,
+    total_amount: 160000,
+    customer_name: 'Dewi Lestari',
+    customer_email: 'dewi.l@example.com',
+    customer_phone: '081298765432',
+    status: 'completed',
+    channel: 'mobile',
+    created_at: hoursAgo(120),
+    expires_at: hoursAgo(96),
+    checked_in_at: hoursAgo(0.5),
+    checked_in_by: 3,
+    items: [{ id: 4, order_id: 4, ticket_tier_id: 7, tier_name: 'Tiket Sabtu', ticket_code: 'GT-YK-Z9C4LT-1', quantity: 1, unit_price: 150000, subtotal: 150000 }],
+    payment: { id: 4, order_id: 4, payment_method: 'qris', payment_reference: 'QRIS-Z9C4LT', amount: 160000, status: 'verified', payment_time: hoursAgo(120), verified_at: hoursAgo(119) },
+  },
+  {
+    // Ditolak panitia (nominal tidak cocok)
+    id: 5,
+    order_code: 'GT-B5R2KP',
+    user_id: null,
+    event_id: 4,
+    total_amount: 150000,
+    customer_name: 'Andi Saputra',
+    customer_email: 'andi.s@example.com',
+    customer_phone: '087711223344',
+    status: 'rejected',
+    channel: 'web',
+    created_at: hoursAgo(40),
+    expires_at: hoursAgo(16),
+    items: [{ id: 5, order_id: 5, ticket_tier_id: 11, tier_name: 'Reguler', ticket_code: 'GT-SBY-B5R2KP-1', quantity: 1, unit_price: 140000, subtotal: 140000 }],
+    payment: { id: 5, order_id: 5, payment_method: 'bank_transfer', payment_reference: 'TRF-B5R2KP', amount: 150000, status: 'rejected', payment_time: hoursAgo(40), sender_name: 'Andi S', sender_bank: 'BRI', confirmed_at: hoursAgo(39), verified_at: hoursAgo(37) },
+  },
+  {
+    // Kedaluwarsa: tidak dibayar dalam 24 jam
+    id: 6,
+    order_code: 'GT-M2Q8VE',
+    user_id: 2,
+    event_id: 4,
+    total_amount: 290000,
+    customer_name: 'Raditya Pratama',
+    customer_email: 'raditya@example.com',
+    customer_phone: '081234567890',
+    status: 'expired',
+    channel: 'web',
+    created_at: hoursAgo(30),
+    expires_at: hoursAgo(6),
+    items: [{ id: 6, order_id: 6, ticket_tier_id: 11, tier_name: 'Reguler', ticket_code: 'GT-SBY-M2Q8VE-1', quantity: 2, unit_price: 140000, subtotal: 280000 }],
+    payment: { id: 6, order_id: 6, payment_method: 'virtual_account', payment_reference: '8808 0812 3456 7788', amount: 290000, status: 'rejected', payment_time: hoursAgo(30), verified_at: hoursAgo(6) },
+  },
+];
+
+const L = (
+  id: number,
+  order_id: number,
+  from: StatusLog['from_status'],
+  to: StatusLog['to_status'],
+  actor_role: StatusLog['actor_role'],
+  actor_name: string,
+  h: number,
+  note: string
+): StatusLog => ({ id, order_id, from_status: from, to_status: to, actor_role, actor_name, actor_id: null, note, created_at: hoursAgo(h) });
+
+export const seedLogs: StatusLog[] = [
+  L(1, 1, null, 'pending', 'customer', 'Raditya Pratama', 50, 'Pesanan dibuat. Batas bayar 24 jam.'),
+  L(2, 1, 'pending', 'waiting_verification', 'customer', 'Raditya Pratama', 49, 'Pembeli mengonfirmasi transfer dari BCA a.n. Raditya Pratama.'),
+  L(3, 1, 'waiting_verification', 'paid', 'admin', 'Panitia Gelar Tikar', 48, 'Pembayaran diverifikasi panitia. E-tiket aktif.'),
+  L(4, 2, null, 'pending', 'customer', 'Siti Nurhaliza', 3, 'Pesanan dibuat. Batas bayar 24 jam.'),
+  L(5, 2, 'pending', 'waiting_verification', 'customer', 'Siti Nurhaliza', 2, 'Pembeli mengonfirmasi transfer dari Mandiri a.n. Siti Nurhaliza.'),
+  L(6, 3, null, 'pending', 'customer', 'Raditya Pratama', 1, 'Pesanan dibuat. Batas bayar 24 jam.'),
+  L(7, 4, null, 'pending', 'customer', 'Dewi Lestari', 120, 'Pesanan dibuat. Batas bayar 24 jam.'),
+  L(8, 4, 'pending', 'paid', 'system', 'Sistem', 119, 'Pembayaran diterima Midtrans. E-tiket aktif otomatis.'),
+  L(9, 4, 'paid', 'completed', 'staff', 'Bima Petugas Gerbang', 0.5, 'Check-in di gerbang oleh Bima Petugas Gerbang. Diberikan 1 gelang.'),
+  L(10, 5, null, 'pending', 'customer', 'Andi Saputra', 40, 'Pesanan dibuat. Batas bayar 24 jam.'),
+  L(11, 5, 'pending', 'waiting_verification', 'customer', 'Andi Saputra', 39, 'Pembeli mengonfirmasi transfer dari BRI a.n. Andi S.'),
+  L(12, 5, 'waiting_verification', 'rejected', 'admin', 'Panitia Gelar Tikar', 37, 'Nominal transfer tidak cocok dengan total pesanan.'),
+  L(13, 6, null, 'pending', 'customer', 'Raditya Pratama', 30, 'Pesanan dibuat. Batas bayar 24 jam.'),
+  L(14, 6, 'pending', 'expired', 'system', 'Sistem', 6, 'Batas bayar 24 jam terlewati. Kuota dikembalikan.'),
 ];

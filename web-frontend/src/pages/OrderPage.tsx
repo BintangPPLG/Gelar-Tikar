@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { ArrowLeft, Check, Copy } from '@phosphor-icons/react';
-import { api, Order } from '../api/client';
+import { api, ApiError, Order } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { go, href } from '../lib/router';
+import { midtransConfig, paySnap } from '../lib/midtrans';
 import { cityOf, dateTime, gateFor, longDate, paymentLabel, rupiah } from '../lib/format';
-import { BoardText, ErrorNote, Loading, Paper, StatusStamp, Tear, cx } from '../components/ui';
+import { BoardText, ErrorNote, Field, Loading, Paper, StatusStamp, Tear, cx } from '../components/ui';
+import { StatusHistory, StatusTrack, useCountdown } from '../components/booking';
+import { BANKS, checkName, collect, FieldErrors } from '../lib/validation';
 
 export function OrderPage({ code, isNew }: { code: string; isNew: boolean }) {
   const { isLoggedIn, isLoading } = useAuth();
@@ -19,15 +22,16 @@ export function OrderPage({ code, isNew }: { code: string; isNew: boolean }) {
   useEffect(() => {
     if (!isLoggedIn) return;
     let alive = true;
+    // sync = ambil pesanan + (bila Midtrans aktif) cek status pembayaran ke Midtrans.
     const load = () =>
       api.orders
-        .getByCode(code)
+        .sync(code)
         .then((r) => alive && setOrder(r.data))
         .catch((e) => alive && setError(e.message));
     load();
-    // Selama menunggu verifikasi, status dicek ulang tiap 10 detik.
+    // Selama pesanan masih berjalan (belum selesai/batal), status dicek ulang tiap 10 detik.
     const t = setInterval(() => {
-      if (order?.status === 'pending' || !order) load();
+      if (!order || ['pending', 'waiting_verification', 'paid'].includes(order.status)) load();
     }, 10000);
     return () => {
       alive = false;
@@ -66,27 +70,25 @@ export function OrderPage({ code, isNew }: { code: string; isNew: boolean }) {
         </p>
       )}
 
-      <StatusTrack status={order.status} />
+      <StatusTrack order={order} />
 
       <div className="mt-8 grid items-start gap-8 lg:grid-cols-12">
         <div className="lg:col-span-7">
-          {order.status === 'pending' && <PaymentInstructions order={order} />}
-          {order.status === 'paid' && <ETicket order={order} />}
-          {order.status === 'rejected' && (
+          {order.status === 'pending' && <PaymentInstructions order={order} onUpdate={setOrder} />}
+          {order.status === 'waiting_verification' && <WaitingVerification order={order} />}
+          {(order.status === 'paid' || order.status === 'completed') && <ETicket order={order} />}
+          {(order.status === 'rejected' || order.status === 'cancelled' || order.status === 'expired') && (
             <Paper pin pinAt="15%" className="px-6 pb-6 pt-8">
-              <StatusStamp status="rejected" />
-              <h2 className="mt-3 font-board text-[1.375rem] font-medium">Pembayaran tidak dapat diverifikasi</h2>
+              <StatusStamp status={order.status} />
+              <h2 className="mt-3 font-board text-[1.375rem] font-medium">
+                {order.status === 'rejected' ? 'Pembayaran tidak dapat diverifikasi' : order.status === 'expired' ? 'Batas bayar terlewati' : 'Pesanan dibatalkan'}
+              </h2>
               <p className="mt-2 max-w-[58ch] text-ink-soft">
-                Panitia tidak menemukan pembayaran yang cocok untuk pesanan ini. Kuota {qty} tiket sudah dikembalikan. Kamu bisa memesan lagi selama kuota masih ada.
+                {lastNote(order) ? `Catatan: ${lastNote(order)} ` : ''}Kuota {qty} tiket sudah dikembalikan. Kamu bisa memesan lagi selama kuota masih ada.
               </p>
               <a href={href('/')} className="btn btn-ink mt-5 no-underline">
                 Pesan lagi
               </a>
-            </Paper>
-          )}
-          {order.status === 'cancelled' && (
-            <Paper className="p-6">
-              <p>Pesanan ini dibatalkan.</p>
             </Paper>
           )}
         </div>
@@ -105,6 +107,10 @@ export function OrderPage({ code, isNew }: { code: string; isNew: boolean }) {
                 <dd className="font-board text-[1.25rem] font-medium tnum">{rupiah(order.total_amount)}</dd>
               </div>
             </dl>
+          </Paper>
+          <Paper className="mt-6 px-6 pb-6 pt-6">
+            <h2 className="font-board text-[1.125rem] font-medium">Riwayat status</h2>
+            <StatusHistory history={order.history} />
           </Paper>
         </div>
       </div>
@@ -125,33 +131,8 @@ function Line({ k, v }: { k: string; v: string }) {
   );
 }
 
-/** Jalur status: Dipesan → Diverifikasi panitia → Tiket aktif (atau Ditolak). */
-function StatusTrack({ status }: { status: Order['status'] }) {
-  const rejected = status === 'rejected' || status === 'cancelled';
-  const steps = [
-    { label: 'Pesanan dibuat', done: true },
-    { label: 'Pembayaran diperiksa panitia', done: status !== 'pending', current: status === 'pending' },
-    rejected ? { label: 'Ditolak', done: true, bad: true } : { label: 'E-tiket aktif', done: status === 'paid' },
-  ];
-  return (
-    <ol className="on-felt mt-6 grid max-w-3xl grid-cols-3 border-t border-felt-line" aria-label="Status pesanan">
-      {steps.map((s, i) => (
-        <li key={s.label} className="relative pr-3 pt-4">
-          <span
-            className={cx(
-              'absolute -top-[5px] left-0 h-[9px] w-[9px] rounded-full',
-              (s as any).bad ? 'bg-stamp' : s.done ? 'bg-chalk' : s.current ? 'bg-chalk-dim ring-4 ring-chalk/15' : 'bg-felt-line'
-            )}
-            aria-hidden="true"
-          />
-          <span className={cx('block text-[0.875rem] leading-5', s.done || s.current ? 'text-chalk' : 'text-chalk-dim')}>{s.label}</span>
-          {s.current && <span className="block text-[0.8125rem] text-chalk-dim">sedang berlangsung</span>}
-          {!s.current && <span className="sr-only">{s.done ? '(selesai)' : '(belum)'}</span>}
-        </li>
-      ))}
-    </ol>
-  );
-}
+/** Catatan perubahan status terakhir (mis. alasan penolakan). */
+const lastNote = (o: Order) => o.history?.[o.history.length - 1]?.note || '';
 
 function useQr(text: string, size = 220) {
   const [url, setUrl] = useState('');
@@ -161,7 +142,206 @@ function useQr(text: string, size = 220) {
   return url;
 }
 
-function PaymentInstructions({ order }: { order: Order }) {
+function PaymentInstructions({ order, onUpdate }: { order: Order; onUpdate: (o: Order) => void }) {
+  const [gateway, setGateway] = useState<boolean | null>(null);
+  useEffect(() => {
+    midtransConfig()
+      .then((c) => setGateway(c.enabled))
+      .catch(() => setGateway(false));
+  }, []);
+  if (gateway === null) return <Paper className="h-48" />;
+  // QRIS / VA lewat Midtrans (otomatis). Transfer bank, atau bila Midtrans mati, memakai konfirmasi + verifikasi panitia.
+  const auto = gateway && order.payment?.payment_method !== 'bank_transfer';
+  return (
+    <>
+      {auto ? <MidtransPay order={order} onUpdate={onUpdate} /> : <SimulatedPayment order={order} onUpdate={onUpdate} />}
+      <CancelOrder order={order} onUpdate={onUpdate} />
+    </>
+  );
+}
+
+/** Batas bayar + tombol batal (hanya selama menunggu pembayaran). */
+function CancelOrder({ order, onUpdate }: { order: Order; onUpdate: (o: Order) => void }) {
+  const left = useCountdown(order.expires_at);
+  const [ask, setAsk] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const cancel = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await api.orders.cancel(order.order_code, reason.trim() || undefined);
+      onUpdate(r.data);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="on-felt mt-5 flex flex-wrap items-center gap-x-5 gap-y-3 text-[0.9375rem] text-chalk-dim">
+      {left && (
+        <p>
+          Batas bayar: <span className="text-chalk">{left}</span> ({dateTime(order.expires_at || '')})
+        </p>
+      )}
+      {!ask ? (
+        <button className="underline decoration-chalk/40 hover:text-chalk" onClick={() => setAsk(true)}>
+          Batalkan pesanan
+        </button>
+      ) : (
+        <span className="flex flex-wrap items-center gap-2">
+          <label className="sr-only" htmlFor="alasan">
+            Alasan batal (opsional)
+          </label>
+          <input id="alasan" className="field h-9 w-56 py-1" placeholder="Alasan (opsional)" maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
+          <button className="btn btn-stamp btn-sm" disabled={busy} onClick={cancel}>
+            {busy ? '…' : 'Ya, batalkan'}
+          </button>
+          <button className="btn btn-chalk btn-sm" disabled={busy} onClick={() => setAsk(false)}>
+            Tidak
+          </button>
+        </span>
+      )}
+      {err && <p className="w-full text-chalk">{err}</p>}
+    </div>
+  );
+}
+
+/** Setelah pembeli konfirmasi: menunggu panitia. */
+function WaitingVerification({ order }: { order: Order }) {
+  const p = order.payment;
+  return (
+    <Paper pin pinAt="15%" className="px-6 pb-7 pt-8 sm:px-8">
+      <StatusStamp status="waiting_verification" />
+      <h2 className="mt-3 font-board text-[1.375rem] font-medium">Konfirmasi diterima, menunggu panitia</h2>
+      <p className="mt-1 max-w-[58ch] text-ink-soft">
+        Panitia mencocokkan transfermu dengan mutasi rekening, paling lambat 1×24 jam. Halaman ini memperbarui statusnya sendiri; e-tiket muncul di sini begitu disetujui.
+      </p>
+      <dl className="mt-5 grid grid-cols-[9rem_1fr] gap-y-2 text-[0.9375rem]">
+        <dt className="text-ink-soft">Dikirim dari</dt>
+        <dd>{p?.sender_bank} a.n. {p?.sender_name}</dd>
+        <dt className="text-ink-soft">Nominal</dt>
+        <dd className="tnum">{rupiah(order.total_amount)}</dd>
+        <dt className="text-ink-soft">Dikonfirmasi</dt>
+        <dd>{dateTime(p?.confirmed_at || '')}</dd>
+      </dl>
+    </Paper>
+  );
+}
+
+/** Formulir "Saya sudah bayar": pending → waiting_verification. */
+function ConfirmForm({ order, onUpdate }: { order: Order; onUpdate: (o: Order) => void }) {
+  const [name, setName] = useState(order.customer_name);
+  const [bank, setBank] = useState('');
+  const [amount, setAmount] = useState('');
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr('');
+    const n = Number(amount.replace(/\D/g, ''));
+    const v = collect({
+      sender_name: checkName(name, 'Nama pemilik rekening'),
+      sender_bank: bank ? null : 'Pilih bank pengirim.',
+      amount: n === Number(order.total_amount) ? null : `Nominal harus tepat ${rupiah(order.total_amount)}.`,
+    });
+    setErrors(v);
+    if (Object.keys(v).length) return;
+    setBusy(true);
+    try {
+      const r = await api.orders.confirm(order.order_code, { sender_name: name.trim(), sender_bank: bank, amount: n });
+      onUpdate(r.data);
+    } catch (e: any) {
+      if (e instanceof ApiError) setErrors(e.errors);
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} noValidate className="mt-7 border-t rule pt-6">
+      <h3 className="font-board text-[1.125rem] font-medium">Sudah transfer? Konfirmasi di sini</h3>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <Field label="Nama pemilik rekening" id="sender" error={errors.sender_name}>
+          <input id="sender" className="field" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} aria-invalid={!!errors.sender_name} />
+        </Field>
+        <Field label="Bank pengirim" id="bank" error={errors.sender_bank}>
+          <select id="bank" className="field" value={bank} onChange={(e) => setBank(e.target.value)} aria-invalid={!!errors.sender_bank}>
+            <option value="">Pilih bank…</option>
+            {BANKS.map((b) => (
+              <option key={b}>{b}</option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Nominal yang ditransfer" id="nominal" hint={`Harus tepat ${rupiah(order.total_amount)}.`} error={errors.amount} className="sm:col-span-2">
+          <input id="nominal" className="field tnum" inputMode="numeric" placeholder={String(order.total_amount)} value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ''))} aria-invalid={!!errors.amount} />
+        </Field>
+      </div>
+      {err && (
+        <div className="mt-4">
+          <ErrorNote>{err}</ErrorNote>
+        </div>
+      )}
+      <button className="btn btn-ink mt-5" type="submit" disabled={busy}>
+        {busy ? 'Mengirim…' : 'Kirim konfirmasi pembayaran'}
+      </button>
+    </form>
+  );
+}
+
+/** Pembayaran sungguhan lewat Midtrans Snap (sandbox/production sesuai .env backend). */
+function MidtransPay({ order, onUpdate }: { order: Order; onUpdate: (o: Order) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const pay = async () => {
+    setBusy(true);
+    setMsg('');
+    try {
+      const result = await paySnap(order.order_code);
+      const fresh = await api.orders.sync(order.order_code);
+      onUpdate(fresh.data);
+      if (fresh.data.status === 'pending') {
+        setMsg(
+          result === 'pending'
+            ? 'Menunggu pembayaranmu. Selesaikan sesuai instruksi Midtrans; halaman ini memperbarui statusnya sendiri.'
+            : result === 'error'
+            ? 'Pembayaran gagal. Coba lagi atau pilih cara bayar lain.'
+            : 'Pembayaran belum selesai. Tekan tombol bayar lagi untuk melanjutkan.'
+        );
+      }
+    } catch (e: any) {
+      setMsg(e.message || 'Gagal membuka pembayaran.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Paper pin pinAt="15%" className="px-6 pb-7 pt-8 sm:px-8">
+      <StatusStamp status="pending" />
+      <h2 className="mt-3 font-board text-[1.375rem] font-medium">Bayar {rupiah(order.total_amount)}</h2>
+      <p className="mt-1 max-w-[58ch] text-ink-soft">
+        Pembayaran diproses Midtrans dengan {paymentLabel(order.payment?.payment_method)}. E-tiket aktif otomatis begitu pembayaran diterima, tanpa menunggu panitia.
+      </p>
+      <button className="btn btn-ink mt-6" onClick={pay} disabled={busy}>
+        {busy ? 'Membuka pembayaran…' : 'Bayar sekarang'}
+      </button>
+      {msg && (
+        <p className="mt-4 max-w-[58ch] text-[0.9375rem]" role="status">
+          {msg}
+        </p>
+      )}
+      <p className="mt-7 border-t rule pt-5 text-[0.875rem] text-ink-soft">Batas bayar 24 jam. Lewat dari itu pesanan batal dan kuota dikembalikan.</p>
+    </Paper>
+  );
+}
+
+function SimulatedPayment({ order, onUpdate }: { order: Order; onUpdate: (o: Order) => void }) {
   const p = order.payment;
   const qrisUrl = useQr(`QRIS-SIMULASI|GELARTIKAR|${order.order_code}|${order.total_amount}`, 200);
   const [copied, setCopied] = useState(false);
@@ -178,7 +358,21 @@ function PaymentInstructions({ order }: { order: Order }) {
       <h2 className="mt-3 font-board text-[1.375rem] font-medium">Bayar {rupiah(order.total_amount)}</h2>
       <p className="mt-1 text-ink-soft">Bayar tepat sesuai nominal supaya panitia mudah mencocokkan pembayaranmu.</p>
 
-      {p?.payment_method === 'virtual_account' ? (
+      {p?.payment_method === 'bank_transfer' ? (
+        <div className="mt-6">
+          <p className="text-[0.875rem] text-ink-soft">Transfer ke rekening panitia (fiktif)</p>
+          <p className="mt-1 font-board text-[1.5rem] tracking-[0.04em] tnum">BCA 123 456 7890</p>
+          <p className="text-[0.9375rem]">a.n. Panitia Gelar Tikar</p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <p className="text-[0.9375rem]">
+              Tulis berita transfer: <span className="font-board tracking-[0.06em]">{p.payment_reference}</span>
+            </p>
+            <button className="btn btn-line btn-sm" type="button" onClick={() => copy(p.payment_reference || '')}>
+              {copied ? <Check size={16} /> : <Copy size={16} />} {copied ? 'Tersalin' : 'Salin'}
+            </button>
+          </div>
+        </div>
+      ) : p?.payment_method === 'virtual_account' ? (
         <div className="mt-6">
           <p className="text-[0.875rem] text-ink-soft">Nomor Virtual Account (simulasi)</p>
           <div className="mt-1 flex flex-wrap items-center gap-3">
@@ -212,10 +406,7 @@ function PaymentInstructions({ order }: { order: Order }) {
         </div>
       )}
 
-      <div className="mt-7 border-t rule pt-5 text-[0.9375rem] text-ink-soft">
-        Setelah membayar, panitia memeriksa pembayaranmu paling lambat 1×24 jam. Halaman ini memperbarui statusnya sendiri. E-tiket muncul di sini begitu pembayaran
-        disetujui.
-      </div>
+      <ConfirmForm order={order} onUpdate={onUpdate} />
     </Paper>
   );
 }
@@ -230,7 +421,7 @@ function ETicket({ order }: { order: Order }) {
         <div>
           <BoardText text={`Gelar Tikar ${cityOf(order.event_title || '')}`} className="b-lg block" />
         </div>
-        <span className="stamp mt-2 border-chalk text-chalk">E-tiket</span>
+        <span className="stamp mt-2 border-chalk text-chalk">{order.status === 'completed' ? 'Sudah dipakai' : 'E-tiket'}</span>
       </div>
       <div className="grid gap-6 px-6 py-6 sm:grid-cols-[1fr_auto]">
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-[0.9375rem]">
@@ -260,14 +451,20 @@ function ETicket({ order }: { order: Order }) {
           </div>
         </dl>
         <div className="justify-self-center text-center">
-          {qr && <img src={qr} width={160} height={160} alt={`Kode QR tiket ${item?.ticket_code}`} />}
+          {qr && <img src={qr} width={160} height={160} alt={`Kode QR tiket ${item?.ticket_code}`} className={cx(order.status === 'completed' && 'opacity-30')} />}
           <p className="mt-1 font-board text-[0.875rem] tracking-[0.06em] tnum">{item?.ticket_code}</p>
         </div>
       </div>
       <Tear />
+      {order.status === 'completed' ? (
+        <p className="px-6 pb-6 pt-4 text-[0.875rem] text-ink-soft">
+          Tiket ini sudah dipakai masuk pada {dateTime(order.checked_in_at || '')}. Kode QR tidak berlaku lagi. Terima kasih sudah datang!
+        </p>
+      ) : (
       <p className="px-6 pb-6 pt-4 text-[0.875rem] text-ink-soft">
         Tunjukkan kode QR ini di {gateFor(item?.tier_name)} dan tukar dengan {qty > 1 ? `${qty} gelang kain` : 'gelang kain'}. Bawa kartu identitas atas nama pemegang.
       </p>
+      )}
     </Paper>
   );
 }

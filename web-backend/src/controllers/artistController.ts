@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import { dbRepository } from '../services/store.js';
+import { validateArtist } from '../utils/validation.js';
+import { invalid } from './orderController.js';
 
 export const artistController = {
   // GET /api/artists
@@ -16,10 +18,8 @@ export const artistController = {
   async create(req: Request, res: Response) {
     try {
       const { name, genre, bio, image_url, spotify_url, instagram_url } = req.body;
-      if (!name || !genre) {
-        res.status(400).json({ success: false, message: 'Nama dan genre artis wajib diisi.' });
-        return;
-      }
+      const errors = validateArtist(req.body);
+      if (Object.keys(errors).length) return invalid(res, errors);
       const newArtist = await dbRepository.createArtist({
         name,
         genre,
@@ -38,6 +38,8 @@ export const artistController = {
   async update(req: Request, res: Response) {
     try {
       const id = Number(req.params.id);
+      const errors = validateArtist(req.body, true);
+      if (Object.keys(errors).length) return invalid(res, errors);
       const updated = await dbRepository.updateArtist(id, req.body);
       if (!updated) {
         res.status(404).json({ success: false, message: 'Artis tidak ditemukan.' });

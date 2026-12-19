@@ -7,6 +7,8 @@ interface AuthContextType {
   isLoading: boolean;
   isLoggedIn: boolean;
   isAdmin: boolean;
+  isStaff: boolean;
+  isCustomer: boolean;
   login: (credentials: { email: string; password: string }) => Promise<void>;
   register: (data: { name: string; email: string; password: string; phone?: string }) => Promise<void>;
   logout: () => void;
@@ -94,6 +96,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const isLoggedIn = !!user && !!token;
   const isAdmin = user?.role === 'admin';
+  const isStaff = user?.role === 'staff';
+  const isCustomer = user?.role === 'customer';
 
   return (
     <AuthContext.Provider
@@ -103,6 +107,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         isLoggedIn,
         isAdmin,
+        isStaff,
+        isCustomer,
         login,
         register,
         logout,

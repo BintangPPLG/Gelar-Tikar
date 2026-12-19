@@ -1,26 +1,23 @@
 import { Request, Response } from 'express';
 import { dbRepository } from '../services/store.js';
 import { hashPassword, comparePassword, generateToken, AuthenticatedRequest } from '../middleware/auth.js';
+import { normPhone, validateLogin, validateRegister } from '../utils/validation.js';
+import { invalid } from './orderController.js';
 
 export const authController = {
   // POST /api/auth/register
   async register(req: Request, res: Response) {
     try {
-      const { name, email, password, phone } = req.body;
-
-      if (!name || !email || !password) {
-        res.status(400).json({ success: false, message: 'Nama, email, dan password wajib diisi.' });
-        return;
-      }
-
-      if (password.length < 6) {
-        res.status(400).json({ success: false, message: 'Password minimal 6 karakter.' });
-        return;
-      }
+      const errors = validateRegister(req.body);
+      if (Object.keys(errors).length) return invalid(res, errors);
+      const name = String(req.body.name).trim();
+      const email = String(req.body.email).trim().toLowerCase();
+      const phone = normPhone(req.body.phone);
+      const password = String(req.body.password);
 
       const existingUser = await dbRepository.getUserByEmail(email);
       if (existingUser) {
-        res.status(400).json({ success: false, message: 'Email sudah terdaftar. Silakan login.' });
+        res.status(409).json({ success: false, message: 'Email sudah terdaftar. Silakan masuk.', errors: { email: 'Email sudah terdaftar.' } });
         return;
       }
 
@@ -30,7 +27,7 @@ export const authController = {
         email,
         password: hashedPassword,
         phone: phone || '',
-        role: 'customer',
+        role: 'customer', // pendaftaran umum selalu menjadi pembeli; peran lain diberikan admin
       });
 
       const token = generateToken({
@@ -61,12 +58,10 @@ export const authController = {
   // POST /api/auth/login
   async login(req: Request, res: Response) {
     try {
-      const { email, password } = req.body;
-
-      if (!email || !password) {
-        res.status(400).json({ success: false, message: 'Email dan password wajib diisi.' });
-        return;
-      }
+      const errors = validateLogin(req.body);
+      if (Object.keys(errors).length) return invalid(res, errors);
+      const email = String(req.body.email).trim().toLowerCase();
+      const password = String(req.body.password);
 
       const user = await dbRepository.getUserByEmail(email);
       if (!user) {
